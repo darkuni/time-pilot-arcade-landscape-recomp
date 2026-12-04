@@ -51,7 +51,7 @@ type Game struct {
 func New(mainROM []byte) *Game {
 	g := &Game{}
 	copy(g.rom[:], mainROM)
-	g.In0, g.In1, g.In2, g.Dsw0, g.Dsw1 = 0xff, 0xff, 0xff, 0xff, 0x4b
+	g.In0, g.In1, g.In2, g.Dsw0, g.Dsw1 = 0xff, 0xff, 0xff, DefaultDsw0, DefaultDsw1
 	return g
 }
 

@@ -5,11 +5,13 @@
 //
 // Controls:  arrows move, Z fire, 5 insert coin, 1 / 2 start one / two player
 // game, L switch landscape / portrait layout, P switch Time Pilot+ (side-panel
-// statistics) on or off, F3 input/heading overlay, F11 toggle full screen, Esc quit.
+// statistics) on or off, Tab DIP switches, F3 input/heading overlay, F4 reset,
+// F11 toggle full screen, Esc quit.
 //
 // Gamepad: D-pad/left stick move, A or B fire, Select coin, Start 1 player,
 // X or Y 2 players, right bumper change layout, click the right stick to
-// switch Time Pilot+ on or off, hold Select+Start to quit.
+// switch Time Pilot+ on or off, click the left stick for the DIP switches,
+// hold Select+Start to quit.
 //
 // Option -classic starts with the original portrait picture and no statistics.
 package main
@@ -30,6 +32,7 @@ import (
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 
 	"timepilot/internal/assets"
+	"timepilot/internal/dipui"
 	"timepilot/internal/game"
 	"timepilot/internal/sound"
 	"timepilot/internal/stats"
@@ -59,6 +62,14 @@ type app struct {
 	trFrames  int
 	notice    int // frames left to show the Plus message
 	noticeMsg string
+	roms      *assets.ROMs
+	// DIP switch screen
+	dip      *dipui.Screen
+	hoverBtn bool
+	prevNav  [5]bool
+	dipMX    int
+	dipMY    int
+	frames   int
 }
 
 const sampleRate = 48000
@@ -85,6 +96,29 @@ func (p *pcm) Read(out []byte) (int, error) {
 }
 
 func (a *app) Update() error {
+	a.frames++
+	if inpututil.IsKeyJustPressed(ebiten.KeyF4) {
+		a.dip.Reset()
+	}
+	if a.dip.Open {
+		// the machine keeps running, with nothing pressed
+		pd := a.pad.poll()
+		if pd.quit {
+			return ebiten.Termination
+		}
+		a.updateDips(pd)
+		if inpututil.IsKeyJustPressed(ebiten.KeyF11) {
+			ebiten.SetFullscreen(!ebiten.IsFullscreen())
+		}
+		a.g.In0, a.g.In1, a.g.In2 = 0xff, 0xff, 0xff
+		a.g.Frame()
+		a.tr.Frame()
+		if a.g.SoundIRQ != a.sndIRQ {
+			a.sndIRQ = a.g.SoundIRQ
+			a.synth.Command(a.g.SoundLatch)
+		}
+		return nil
+	}
 	if inpututil.IsKeyJustPressed(ebiten.KeyEscape) {
 		return ebiten.Termination
 	}
@@ -134,6 +168,7 @@ func (a *app) Update() error {
 	if pd.quit {
 		return ebiten.Termination
 	}
+	a.dipOpenInput(pd)
 	if pd.view {
 		a.landscape = !a.landscape
 		w, h := a.size()
@@ -202,6 +237,14 @@ func (a *app) Draw(screen *ebiten.Image) {
 				k(1, "L"), k(2, "R"), k(4, "U"), k(8, "D"), k(0x10, "FIRE"), a.g.Peek(0xa802, 1)[0]), 2, 2)
 		}
 	}()
+	if a.dip.Open {
+		a.dip.Frames = a.frames
+		a.dip.Draw(a.land)
+		a.drawNotice(a.land, 4, 207)
+		a.landIm.WritePixels(a.land.Pix)
+		screen.DrawImage(a.landIm, nil)
+		return
+	}
 	a.r.Draw(a.g, a.rgba)
 	if a.landscape {
 		a.r.DrawHUD(a.g, a.hud)
@@ -215,7 +258,8 @@ func (a *app) Draw(screen *ebiten.Image) {
 		if a.plus {
 			stats.DrawPanels(a.land, a.tr)
 		}
-		a.drawNotice(a.land, 4, 207)
+		a.dip.DrawButton(a.land, dipButton, a.hoverBtn, a.tr.Playing)
+		a.drawNotice(a.land, 84, 207)
 		a.landIm.WritePixels(a.land.Pix)
 		screen.DrawImage(a.landIm, nil)
 		return
@@ -226,7 +270,7 @@ func (a *app) Draw(screen *ebiten.Image) {
 }
 
 func (a *app) size() (int, int) {
-	if a.landscape {
+	if a.landscape || (a.dip != nil && a.dip.Open) {
 		return video.LandscapeW, video.LandscapeH
 	}
 	return video.ScreenW, video.ScreenH
@@ -337,6 +381,7 @@ func main() {
 		log.Fatal(fmt.Errorf("loading %s: %w", path, err))
 	}
 	g := game.New(roms.Main[:])
+	loadDips(g)
 	g.Boot()
 	classic := false
 	for _, arg := range os.Args[1:] {
@@ -353,12 +398,14 @@ func main() {
 		land:   image.NewRGBA(image.Rect(0, 0, video.LandscapeW, video.LandscapeH)),
 		landIm: ebiten.NewImage(video.LandscapeW, video.LandscapeH),
 
+		roms:      roms,
 		landscape: !classic,
 		plus:      loadPlus() && !classic,
 	}
 	for i := range a.ph {
 		a.ph[i] = image.NewRGBA(image.Rect(0, 0, video.ScreenW, video.ScreenH))
 	}
+	a.dip = a.newDIPScreen()
 	a.tr = stats.New(g)
 	a.tr.Icons = stats.EnemyIcons(g, a.r)
 	if f := configFile("stats.json"); f != "" {
